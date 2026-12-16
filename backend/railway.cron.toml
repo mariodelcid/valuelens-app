@@ -1,9 +1,6 @@
-# Reference for the Railway cron service. Railway reads railway.toml for the
-# API service. Create a second service from this same backend directory and
-# set its start command and schedule in the dashboard to match this file.
-#
-# startCommand = "python -m app.jobs.refresh --all"
-# cronSchedule = "0 6 * * *"
+# Cron service only. In Railway set the config file path to
+# /backend/railway.cron.json (or this file). Do not use backend/railway.json
+# for this service: that file starts the API.
 
 [build]
 builder = "DOCKERFILE"

@@ -75,22 +75,14 @@ Other job flags:
 
 ## Railway
 
-Create one project with four pieces: Postgres, an API service, a web service, and a cron service.
+Create one project from this GitHub repo with Postgres and three services. Railway’s config file does not follow the root directory, so set the absolute config path on each service. `railway.json` and `railway.toml` in the same folder describe the same API or web deploy. The cron service must point at its own file, or it will start uvicorn.
 
-1. Add the **Postgres** plugin. Railway injects `DATABASE_URL`.
-2. **API service.** Root directory `backend`. It builds `backend/Dockerfile`. Set:
-   - `DATABASE_URL` from the Postgres plugin
-   - `JWT_SECRET` to a long random string
-   - `FRONTEND_ORIGIN` to the public web URL, for example `https://valuelens-web.up.railway.app`
-   - `REFRESH_ON_STARTUP=1` so the first boot fills the core universe
-   - `ON_DEMAND_FETCH=1`
-   - `DEMO_EMAIL` and `DEMO_PASSWORD` if you want a sample login other than the defaults
-   - `USE_EDGAR=0` unless you also set `EDGAR_USER_AGENT`
-   Health check path: `/api/health`.
-3. **Web service.** Root directory `frontend`. It builds `frontend/Dockerfile`. Set `API_INTERNAL_URL` to the API’s private URL, for example `http://api.railway.internal:8080` (use the API service’s private port). The Next.js server proxies `/api` at request time, so this value is read when the web process starts, not only at image build.
-4. **Cron service.** Same repo and the same `backend` Dockerfile as the API, with the same `DATABASE_URL`. Override the start command to `python -m app.jobs.refresh --all` and set the schedule to `0 6 * * *` (06:00 UTC daily). A lighter schedule is `python -m app.jobs.refresh --quotes` on weekday evenings and `--all` once a week. The cron service must not run uvicorn.
+1. Add the **Postgres** plugin. Reference its `DATABASE_URL` from the API and cron services (`${{Postgres.DATABASE_URL}}`). The app rewrites `postgres://` to the psycopg driver.
+2. **API.** Root directory `/backend`. Config file `/backend/railway.json`. Builder Dockerfile (`backend/Dockerfile`). Start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Health check `/api/health`. Variables: `DATABASE_URL` (Postgres), `JWT_SECRET` (a long random string; do not leave the dev default), `FRONTEND_ORIGIN` (the public web origin), `REFRESH_ON_STARTUP=1`, `ON_DEMAND_FETCH=1`. Optional: `DEMO_EMAIL`, `DEMO_PASSWORD`, `USE_EDGAR`, `EDGAR_USER_AGENT`.
+3. **Web.** Root directory `/frontend`. Config file `/frontend/railway.json`. Builder Dockerfile (`frontend/Dockerfile`). Start `npm start`, which runs `next start -H 0.0.0.0 -p $PORT`. Variable: `API_INTERNAL_URL=http://<api-service>.railway.internal:<api-port>` (the API’s private hostname and `PORT`, no public URL). Generate a public domain for this service only.
+4. **Cron.** Root directory `/backend`. Config file `/backend/railway.cron.json` (not `railway.json`). Same Dockerfile. Start `python -m app.jobs.refresh --all`. Schedule `0 6 * * *` (06:00 UTC daily). Restart policy never. Variable: `DATABASE_URL` from Postgres. No health check. This service must not run uvicorn.
 
-Generate a public domain for the web service. Leave the API private if the browser only talks to the web app.
+Give the web service a public domain. Leave the API private when the browser only talks to the web app.
 
 ## Environment
 
