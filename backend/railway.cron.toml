@@ -1,0 +1,15 @@
+# Reference for the Railway cron service. Railway reads railway.toml for the
+# API service. Create a second service from this same backend directory and
+# set its start command and schedule in the dashboard to match this file.
+#
+# startCommand = "python -m app.jobs.refresh --all"
+# cronSchedule = "0 6 * * *"
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "python -m app.jobs.refresh --all"
+cronSchedule = "0 6 * * *"
+restartPolicyType = "NEVER"

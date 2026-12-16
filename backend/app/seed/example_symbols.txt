@@ -1,0 +1,5 @@
+# One Yahoo symbol per line. Lines starting with # are ignored.
+# python -m app.seed.expand app/seed/example_symbols.txt
+SAP.DE
+SHEL.L
+BHP.AX

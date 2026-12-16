@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: valuelens
+      POSTGRES_PASSWORD: valuelens
+      POSTGRES_DB: valuelens
+    ports:
+      - "5432:5432"
+    volumes:
+      - valuelens-pg:/var/lib/postgresql/data
+  api:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://valuelens:valuelens@db:5432/valuelens
+      JWT_SECRET: change-me-before-any-shared-deploy
+      FRONTEND_ORIGIN: http://localhost:3000
+      REFRESH_ON_STARTUP: "1"
+      DEMO_EMAIL: demo@valuelens.app
+      DEMO_PASSWORD: demo1234
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+  web:
+    build: ./frontend
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  valuelens-pg:
