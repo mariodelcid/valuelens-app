@@ -19,6 +19,7 @@ from app.valuation.engine import (
     nca_price,
     normalized_fcf,
     reverse_dcf_growth,
+    select_headline,
     stability_from_statements,
     stability_price,
 )
@@ -127,6 +128,46 @@ class YearView:
     buyback_pct: float | None = None
 
 
+# A dated row still is not a year of history when these are all empty.
+# Price, share count, and a lone buyback line are not a set of accounts.
+# CK Hutchison's 2021 column is that kind of blank row.
+_YEAR_DATA_FIELDS = (
+    "revenue",
+    "gross_profit",
+    "ebit",
+    "net_income",
+    "eps",
+    "cash",
+    "current_assets",
+    "total_assets",
+    "current_liabilities",
+    "total_liabilities",
+    "total_debt",
+    "equity",
+    "retained_earnings",
+    "ppe",
+    "operating_cf",
+    "fcf",
+)
+
+
+def _year_has_data(view: YearView) -> bool:
+    return any(getattr(view, field) is not None for field in _YEAR_DATA_FIELDS)
+
+
+def _latest_present(views: list[YearView], name: str) -> float | None:
+    """Most recent year that actually reports this figure.
+
+    The newest row is sometimes a stub (Nestlé India's 2026 column has almost
+    no balance sheet). Equity and the other totals then come from the prior year.
+    """
+    for view in reversed(views):
+        value = getattr(view, name)
+        if value is not None and math.isfinite(value):
+            return value
+    return None
+
+
 def year_views(annuals: list[object]) -> list[YearView]:
     ordered = sorted(annuals, key=lambda row: (getattr(row, "period_end"), getattr(row, "fiscal_year", 0)))
     views: list[YearView] = []
@@ -194,6 +235,8 @@ def year_views(annuals: list[object]) -> list[YearView]:
             view.buyback_pct = (previous.shares - view.shares) / previous.shares
         if view.eps is None and view.net_income is not None and view.shares and view.shares > 0:
             view.eps = view.net_income / view.shares
+        if not _year_has_data(view):
+            continue
         views.append(view)
         previous = view
     return views[-10:]
@@ -300,14 +343,14 @@ def build_analysis(
     latest = views[-1] if views else None
     last5 = views[-5:]
     name = name or symbol
-    current_shares = shares if shares and shares > 0 else (latest.shares if latest else None)
+    current_shares = shares if shares and shares > 0 else _latest_present(views, "shares")
     if (not current_shares or current_shares <= 0) and market_cap and price and price > 0:
         current_shares = market_cap / price
-    equity = latest.equity if latest else None
-    scale = share_class_scale(latest.shares if latest else None, current_shares)
+    equity = _latest_present(views, "equity")
+    scale = share_class_scale(_latest_present(views, "shares"), current_shares)
     rate = choose_currency_rate(
         equity=equity,
-        revenue=latest.revenue if latest else None,
+        revenue=_latest_present(views, "revenue"),
         shares=current_shares,
         price=price,
         market_cap=market_cap,
@@ -315,13 +358,17 @@ def build_analysis(
     )
 
     fcfs = [view.fcf for view in views]
+    periods = [view.period_end for view in views]
     norm_fcf = normalized_fcf(fcfs)
-    growth = default_growth_rate(fcfs)
+    growth = default_growth_rate(fcfs, periods)
     growth_px = growth_price(norm_fcf, growth if growth is not None else 0.0, DEFAULT_DISCOUNT, equity, current_shares, rate) if norm_fcf is not None else None
     if growth is None and norm_fcf is not None:
         growth = 0.0
         growth_px = growth_price(norm_fcf, 0.0, DEFAULT_DISCOUNT, equity, current_shares, rate)
     implied, implied_inside = reverse_dcf_growth(norm_fcf, DEFAULT_DISCOUNT, equity, current_shares, price, rate)
+    if equity is None:
+        # The reverse search subtracts equity. Unknown equity is not zero.
+        implied, implied_inside = None, False
 
     stability = stability_from_statements(views)
     stability_px = None
@@ -338,26 +385,21 @@ def build_analysis(
     if latest is not None:
         nca = nca_price(latest.current_assets, latest.total_liabilities, current_shares, rate)
     book = book_price(mean_price_to_book(views, rate, scale), equity, current_shares, rate)
+    equity_known = equity is not None
+    # Growth Price with unknown equity adds zero and reads as a verdict.
+    # Keep that number out of the grade and the banner.
+    graded_growth = growth_px if equity_known else None
 
     # A negative no-growth value is a real model output, but it is a poor
     # headline when equity per share is positive. Book Price is the fallback
     # so one loss-making year does not print a four-digit "overvalued" percent.
-    if is_financial and book is not None and book > 0:
-        primary, method = book, "book"
-    elif growth_px is not None and growth_px > 0:
-        primary, method = growth_px, "growth"
-    elif stability_px is not None and stability_px > 0:
-        primary, method = stability_px, "stability"
-    elif book is not None and book > 0:
-        primary, method = book, "book"
-    elif growth_px is not None:
-        primary, method = growth_px, "growth"
-    elif stability_px is not None:
-        primary, method = stability_px, "stability"
-    elif book is not None:
-        primary, method = book, "book"
-    else:
-        primary, method = None, None
+    primary, method = select_headline(
+        is_financial=is_financial,
+        growth=growth_px,
+        stability=stability_px,
+        book=book,
+        equity_known=equity_known,
+    )
     verdict = verdict_for(primary, price)
 
     cash_values = [view.cash_roic for view in last5 if view.cash_roic is not None]
@@ -397,7 +439,7 @@ def build_analysis(
         years=window,
         is_financial=is_financial,
         price=price,
-        growth_price=growth_px,
+        growth_price=graded_growth,
         stability_price=stability_px,
         book_price=book,
         cash_roic_score=cash_b.score if cash_b else None,
@@ -411,6 +453,22 @@ def build_analysis(
         dividend_score=dividend_b.score if dividend_b else None,
         buyback_score=buyback_b.score if buyback_b else None,
     )
+    if (
+        verdict is None
+        and not equity_known
+        and stability_px is None
+        and book is None
+        and price is not None
+        and price > 0
+        and (
+            graded.not_rated_reason is None
+            or graded.not_rated_reason.startswith("A quality score")
+        )
+    ):
+        graded.not_rated_reason = (
+            "Equity is missing from the stored years, and neither Stability Price nor Book Price "
+            "can be calculated, so this stock is not rated."
+        )
 
     note = _note_line(views, currency)
     blocks = {
@@ -454,7 +512,7 @@ def build_analysis(
             "limited_history": graded.limited_history,
             "years": window,
             "not_rated_reason": graded.not_rated_reason,
-            "growth_price": growth_px,
+            "growth_price": graded_growth,
             "growth_rate": growth,
             "discount_rate": DEFAULT_DISCOUNT,
             "reverse_growth": implied,
@@ -469,7 +527,7 @@ def build_analysis(
             "color": verdict.color if verdict else None,
             "primary_margin": verdict.margin_pct if verdict else None,
             "diff_pct": verdict.diff_pct if verdict else None,
-            "growth_margin": _margin(growth_px),
+            "growth_margin": _margin(graded_growth),
             "stability_margin": _margin(stability_px),
             "norm_fcf": norm_fcf,
             "normalized_earnings": stability.normalized_earnings if stability else None,

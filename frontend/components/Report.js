@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "../lib/api";
 import { classLabel, compact, compactUsd, gradeTone, money, pct, points } from "../lib/format";
-import { growthPrice, projectFcfs, reverseDcfGrowth, stabilityPrice, verdictFor } from "../lib/valuation.mjs";
+import { growthPrice, projectFcfs, reverseDcfGrowth, selectHeadline, stabilityPrice, verdictFor } from "../lib/valuation.mjs";
 import { useAuth } from "./AuthProvider";
 import { MetricChart, PriceChart, StatementTable } from "./Charts";
 
@@ -82,6 +82,7 @@ export default function Report({ symbol, tab }) {
     if (!valuation || !slidersReady) return null;
     const growth = growthPct / 100;
     const discount = discountPct / 100;
+    const equityKnown = valuation.equity != null;
     const shared = { shares: valuation.shares, currencyRate: valuation.currency_rate || 1 };
     const growthValue = growthPrice({ normFcf: valuation.norm_fcf, growth, discount, equity: valuation.equity || 0, ...shared });
     const stabilityValue = stabilityPrice({
@@ -91,12 +92,26 @@ export default function Report({ symbol, tab }) {
       excessCash: valuation.excess_cash || 0,
       ...shared,
     });
-    const implied = reverseDcfGrowth({ normFcf: valuation.norm_fcf, price, discount, equity: valuation.equity || 0, ...shared });
-    let primary = valuation.primary_fair_value;
-    if (valuation.primary_method === "growth") primary = growthValue;
-    else if (valuation.primary_method === "stability") primary = stabilityValue;
-    else if (valuation.primary_method === "book") primary = valuation.book_price;
-    return { growthValue, stabilityValue, implied, primary, verdict: verdictFor(primary, price), fcfs: valuation.norm_fcf == null ? [] : projectFcfs(valuation.norm_fcf, growth).slice(0, 10) };
+    const implied = equityKnown
+      ? reverseDcfGrowth({ normFcf: valuation.norm_fcf, price, discount, equity: valuation.equity || 0, ...shared })
+      : { growth: null, inside: false };
+    const choice = selectHeadline({
+      isFinancial: data.company?.is_financial,
+      growthPrice: growthValue,
+      stabilityPrice: stabilityValue,
+      bookPrice: valuation.book_price,
+      equityKnown,
+    });
+    return {
+      growthValue,
+      stabilityValue,
+      implied,
+      equityKnown,
+      primary: choice.primary,
+      method: choice.method,
+      verdict: verdictFor(choice.primary, price),
+      fcfs: valuation.norm_fcf == null ? [] : projectFcfs(valuation.norm_fcf, growth).slice(0, 10),
+    };
   }, [data, growthPct, discountPct, slidersReady]);
 
   async function save(path) {
@@ -173,7 +188,7 @@ export default function Report({ symbol, tab }) {
           <div>
             <div className={`card verdict ${verdict?.color || "neutral"}`}>
               <div>
-                <div className="kicker">{METHOD[valuation.primary_method] || "Fair value"}</div>
+                <div className="kicker">{METHOD[live?.method] || "Fair value"}</div>
                 <h2 className={`tone-${verdict?.color || "neutral"}`}>{verdict?.label || "Not rated"}</h2>
                 <p className="explain">
                   Estimated fair value {money(live?.primary, currency)} against a price of {money(data.quote.price, currency)}.
@@ -276,7 +291,10 @@ function ValuationPanel({ data, currency, live, growthPct, discountPct, setGrowt
         <div className="card slider-card">
           <div className="kicker">Growth Price</div>
           <div className="big-num">{money(live?.growthValue, currency)}</div>
-          <p className="explain">Discounted free cash flow with growth fading over ten years, plus current equity, per share. {verdictFor(live?.growthValue, price).label}.</p>
+          <p className="explain">
+            Discounted free cash flow with growth fading over ten years, plus current equity, per share.{" "}
+            {live?.equityKnown ? verdictFor(live?.growthValue, price).label : "Not rated. Equity is missing, so this cash-flow price is not used as a verdict."}
+          </p>
           <label>Growth rate {growthPct.toFixed(1)}%</label>
           <input type="range" min="-25" max="25" step="0.1" value={growthPct} onChange={(event) => setGrowthPct(Number(event.target.value))} />
           <label>Discount rate {discountPct.toFixed(1)}%</label>

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
+from datetime import date, datetime
 
 
 DEFAULT_DISCOUNT = 0.15
@@ -119,36 +120,127 @@ def normalized_fcf(fcfs: list[float | None]) -> float | None:
     return latest
 
 
-def _finite_rates(fcfs: list[float | None]) -> list[float]:
-    values = [float(value) for value in fcfs if value is not None and math.isfinite(value)]
-    rates: list[float] = []
-    for index in range(1, len(values)):
-        start, end = values[index - 1], values[index]
-        if start > 0 and end > 0:
-            rates.append(end / start - 1)
-    for span in (3, 5, 7, 10):
-        if len(values) < span:
+def _as_date(value: object) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return None
+
+
+def _elapsed_years(start: date | None, end: date | None) -> float | None:
+    """Calendar time between two period ends, in years."""
+    if start is None or end is None:
+        return None
+    days = (end - start).days
+    if days <= 0:
+        return None
+    return days / 365.25
+
+
+def _compound_rate(start: float, end: float, years: float) -> float | None:
+    if start <= 0 or end <= 0 or years <= 0:
+        return None
+    rate = (end / start) ** (1 / years) - 1
+    if not math.isfinite(rate):
+        return None
+    return rate
+
+
+def _finite_rates(fcfs: list[float | None], periods: list[object] | None = None) -> list[float]:
+    """Year-over-year rates plus overlapping 3, 5, 7, and 10-observation compounds.
+
+    Without dates, each step is one year, which is the historical series the
+    original median used. With period ends, every rate is annualized by the
+    time between those dates, so a missing year is not entered as a one-year drop.
+    """
+    points: list[tuple[float, date | None]] = []
+    for index, value in enumerate(fcfs):
+        if value is None:
             continue
-        years = span - 1
-        for index in range(0, len(values) - span + 1):
-            start, end = values[index], values[index + span - 1]
-            if start > 0 and end > 0 and years > 0:
-                rates.append((end / start) ** (1 / years) - 1)
-    return [rate for rate in rates if math.isfinite(rate) and -0.80 <= rate <= 1.50]
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            continue
+        period = None
+        if periods is not None and index < len(periods):
+            period = _as_date(periods[index])
+        points.append((number, period))
+    use_dates = any(period is not None for _, period in points)
+
+    def years_between(left: int, right: int, fallback: float) -> float | None:
+        if not use_dates:
+            return fallback
+        return _elapsed_years(points[left][1], points[right][1])
+
+    rates: list[float] = []
+    for index in range(1, len(points)):
+        years = years_between(index - 1, index, 1.0)
+        if years is None:
+            continue
+        rate = _compound_rate(points[index - 1][0], points[index][0], years)
+        if rate is not None:
+            rates.append(rate)
+    for span in (3, 5, 7, 10):
+        if len(points) < span:
+            continue
+        for index in range(0, len(points) - span + 1):
+            years = years_between(index, index + span - 1, float(span - 1))
+            if years is None:
+                continue
+            rate = _compound_rate(points[index][0], points[index + span - 1][0], years)
+            if rate is not None:
+                rates.append(rate)
+    return [rate for rate in rates if -0.80 <= rate <= 1.50]
 
 
-def median_growth_rate(fcfs: list[float | None]) -> float | None:
-    rates = _finite_rates(fcfs)
+def median_growth_rate(fcfs: list[float | None], periods: list[object] | None = None) -> float | None:
+    rates = _finite_rates(fcfs, periods)
     if not rates:
         return None
     return float(statistics.median(rates))
 
 
-def default_growth_rate(fcfs: list[float | None]) -> float | None:
-    raw = median_growth_rate(fcfs)
+def default_growth_rate(fcfs: list[float | None], periods: list[object] | None = None) -> float | None:
+    raw = median_growth_rate(fcfs, periods)
     if raw is None:
         return None
     return max(-GROWTH_CLAMP, min(GROWTH_CLAMP, raw))
+
+
+def select_headline(
+    *,
+    is_financial: bool,
+    growth: float | None,
+    stability: float | None,
+    book: float | None,
+    equity_known: bool,
+) -> tuple[float | None, str | None]:
+    """Pick the banner price.
+
+    Growth Price adds equity. When no statement reports equity, that addition
+    is zero and the banner would treat net worth as worthless. Stability Price
+    or Book Price can still carry the verdict. If neither exists, the stock is
+    not rated.
+    """
+    usable_growth = growth if equity_known else None
+    if is_financial and book is not None and book > 0:
+        return book, "book"
+    if usable_growth is not None and usable_growth > 0:
+        return usable_growth, "growth"
+    if stability is not None and stability > 0:
+        return stability, "stability"
+    if book is not None and book > 0:
+        return book, "book"
+    if usable_growth is not None:
+        return usable_growth, "growth"
+    if stability is not None:
+        return stability, "stability"
+    if book is not None:
+        return book, "book"
+    return None, None
 
 
 def adjusted_operating_cash_flow(

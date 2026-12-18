@@ -45,7 +45,9 @@ INTERPRETATIONS: list[dict[str, str]] = [
         "title": "Default growth versus the slider",
         "text": (
             "Historical growth is the median of year-over-year rates and overlapping 3, 5, 7, and "
-            "10-year compound rates, using only spans whose endpoints are positive. Rates outside "
+            "10-year compound rates, using only spans whose endpoints are positive. Each rate is "
+            "annualized by the time between the two period-end dates, so a gap of several years "
+            "is not entered as a one-year change. Rates outside "
             "[-80%, +150%] are dropped before the median so one blowout year does not dominate. "
             "The FAQ capped the starting assumption at 20% even though the slider runs from -25% "
             "to +25%. The stored default is clamped to ±20%. The slider can still move to ±25%."
@@ -80,7 +82,8 @@ INTERPRETATIONS: list[dict[str, str]] = [
         "text": (
             "The original site skipped companies with fewer than five annual years. Yahoo Finance "
             "often returns four or five. ValueLens rates a company once three annual years are "
-            "stored, and flags the grade as limited history until five years are present. "
+            "stored. A row with a date but no reported figures is not counted. The grade is "
+            "flagged as limited history until five years with figures are present. "
             "SEC EDGAR can extend US filers when USE_EDGAR=1."
         ),
     },

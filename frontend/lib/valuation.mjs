@@ -62,3 +62,78 @@ export function verdictFor(fair, price) {
   if (margin > 95) return { key: "fair", label: "Fairly valued", color: "orange", diffPct, margin };
   return { key: "overvalued", label: `Overvalued by ${(100 - margin).toFixed(2)}%`, color: "red", diffPct, margin };
 }
+
+const GROWTH_CLAMP = 0.2;
+
+function asUtcDay(value) {
+  if (value == null || value === "") return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate());
+  }
+  const text = String(value).slice(0, 10);
+  const [year, month, day] = text.split("-").map(Number);
+  if (!year || !month || !day) return null;
+  return Date.UTC(year, month - 1, day);
+}
+
+function elapsedYears(start, end) {
+  if (start == null || end == null) return null;
+  const days = (end - start) / 86400000;
+  if (days <= 0) return null;
+  return days / 365.25;
+}
+
+function compoundRate(start, end, years) {
+  if (!(start > 0) || !(end > 0) || !(years > 0)) return null;
+  const rate = (end / start) ** (1 / years) - 1;
+  return Number.isFinite(rate) ? rate : null;
+}
+
+/** Same median as backend default_growth_rate. Dates annualize gaps; omitted dates keep one-year steps. */
+export function defaultGrowthRate(fcfs, periods = null) {
+  const points = [];
+  fcfs.forEach((value, index) => {
+    const number = Number(value);
+    if (value == null || !Number.isFinite(number)) return;
+    const period = periods && index < periods.length ? asUtcDay(periods[index]) : null;
+    points.push([number, period]);
+  });
+  const useDates = points.some((point) => point[1] != null);
+  const yearsBetween = (left, right, fallback) => {
+    if (!useDates) return fallback;
+    return elapsedYears(points[left][1], points[right][1]);
+  };
+  const rates = [];
+  for (let index = 1; index < points.length; index += 1) {
+    const years = yearsBetween(index - 1, index, 1);
+    const rate = years == null ? null : compoundRate(points[index - 1][0], points[index][0], years);
+    if (rate != null) rates.push(rate);
+  }
+  [3, 5, 7, 10].forEach((span) => {
+    if (points.length < span) return;
+    for (let index = 0; index <= points.length - span; index += 1) {
+      const years = yearsBetween(index, index + span - 1, span - 1);
+      const rate = years == null ? null : compoundRate(points[index][0], points[index + span - 1][0], years);
+      if (rate != null) rates.push(rate);
+    }
+  });
+  const kept = rates.filter((rate) => rate >= -0.8 && rate <= 1.5);
+  if (!kept.length) return null;
+  const ordered = [...kept].sort((a, b) => a - b);
+  const mid = Math.floor(ordered.length / 2);
+  const median = ordered.length % 2 ? ordered[mid] : (ordered[mid - 1] + ordered[mid]) / 2;
+  return Math.max(-GROWTH_CLAMP, Math.min(GROWTH_CLAMP, median));
+}
+
+/** Banner price. Growth is withheld when equity was never reported. Mirrors select_headline. */
+export function selectHeadline({ isFinancial, growthPrice: growth, stabilityPrice: stability, bookPrice: book, equityKnown }) {
+  const usableGrowth = equityKnown ? growth : null;
+  if (isFinancial && book > 0) return { primary: book, method: "book" };
+  if (usableGrowth > 0) return { primary: usableGrowth, method: "growth" };
+  if (stability > 0) return { primary: stability, method: "stability" };
+  if (book > 0) return { primary: book, method: "book" };
+  if (usableGrowth != null) return { primary: usableGrowth, method: "growth" };
+  if (stability != null) return { primary: stability, method: "stability" };
+  if (book != null) return { primary: book, method: "book" };
+  return { primary: null, method: null };
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { growthPrice, projectFcfs, reverseDcfGrowth, stabilityPrice, verdictFor } from "./valuation.mjs";
+import { defaultGrowthRate, growthPrice, projectFcfs, reverseDcfGrowth, selectHeadline, stabilityPrice, verdictFor } from "./valuation.mjs";
 
 test("growth path matches the independent fade", () => {
   const fcfs = projectFcfs(100, 0.1);
@@ -42,4 +42,56 @@ test("verdict bands", () => {
   assert.equal(verdictFor(110, 100).label, "Slightly undervalued by 10.00%");
   assert.equal(verdictFor(100, 100).key, "fair");
   assert.equal(verdictFor(90, 100).label, "Overvalued by 10.00%");
+  assert.equal(verdictFor(null, 100).label, "Not rated");
+});
+
+test("a multi-year gap is annualized instead of treated as one year", () => {
+  const fcfs = [15011600000, 21875100000, 9258900000];
+  const periods = ["2021-12-31", "2022-12-31", "2025-03-31"];
+  const dated = defaultGrowthRate(fcfs, periods);
+  const undated = defaultGrowthRate(fcfs);
+  assert.ok(dated > -0.2);
+  assert.equal(undated, -0.2);
+  const steady = [100, 110, 121, 133.1];
+  const steadyDates = ["2018-12-31", "2019-12-31", "2020-12-31", "2021-12-31"];
+  assert.ok(Math.abs(defaultGrowthRate(steady, steadyDates) - 0.1) < 1e-3);
+});
+
+test("headline withholds growth when equity was never reported", () => {
+  const missing = selectHeadline({
+    isFinancial: false,
+    growthPrice: 15,
+    stabilityPrice: null,
+    bookPrice: null,
+    equityKnown: false,
+  });
+  assert.equal(missing.primary, null);
+  assert.equal(missing.method, null);
+  const withEquity = selectHeadline({
+    isFinancial: false,
+    growthPrice: 36,
+    stabilityPrice: null,
+    bookPrice: null,
+    equityKnown: true,
+  });
+  assert.equal(withEquity.method, "growth");
+  assert.equal(withEquity.primary, 36);
+  const financial = selectHeadline({
+    isFinancial: true,
+    growthPrice: 500,
+    stabilityPrice: 300,
+    bookPrice: 20,
+    equityKnown: true,
+  });
+  assert.equal(financial.method, "book");
+  assert.equal(financial.primary, 20);
+  const stability = selectHeadline({
+    isFinancial: false,
+    growthPrice: 15,
+    stabilityPrice: 40,
+    bookPrice: null,
+    equityKnown: false,
+  });
+  assert.equal(stability.method, "stability");
+  assert.equal(stability.primary, 40);
 });
